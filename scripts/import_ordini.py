@@ -439,6 +439,16 @@ def _parse_shop_order_body(text: str) -> dict:
     return result
 
 
+def _parse_marketing_consent(text: str) -> dict | None:
+    """Legge la riga "Marketing consent" della mail interna dello shop (v136, 14/12/2026).
+    Ritorna {'consent': True, 'date': ISO, 'textVersion': 'v1'} solo se il cliente ha spuntato la casella;
+    None se manca la riga (mail vecchie) o se il consenso e' NO."""
+    m = re.search(r'Marketing\s+consent\s*:?\s*(YES|NO)\b(?:\s*\|\s*([0-9T:.\-]+Z?)\s*\|\s*(v\d+))?', text or '', re.I)
+    if not m or m.group(1).upper() != 'YES':
+        return None
+    return {'consent': True, 'date': m.group(2) or '', 'textVersion': m.group(3) or ''}
+
+
 def _parse_email(msg) -> dict | None:
     subject_raw = _decode_header(msg.get('Subject', ''))
     date_raw    = msg.get('Date', '')
@@ -498,6 +508,7 @@ def _parse_email(msg) -> dict | None:
     # Corpo email
     body_text, mailto_emails = _get_body_info(msg)
     body_fields = _parse_body(body_text, mailto_emails)
+    marketing = _parse_marketing_consent(body_text)
 
     # Allegato PDF
     pdf_bytes = None
@@ -523,6 +534,8 @@ def _parse_email(msg) -> dict | None:
         'customsDuties':         body_fields.get('customsDuties'),
         'shippingCostCustomer':  body_fields.get('shippingCostCustomer'),
     }
+    if marketing:
+        order['marketingConsent'] = marketing
 
     # Amount: body ha priorità su soggetto se soggetto = 0
     if body_fields.get('amount') and order['amount'] == 0.0:
@@ -677,6 +690,73 @@ def save_ordini(db: dict, sha: str | None) -> None:
 
 # ── ID univoco ordine ────────────────────────────────────────────────────────
 
+CLIENTI_PATH = 'data/clienti.json'
+
+
+def register_marketing_clients(consents: list) -> None:
+    """Clienti dello shop che hanno spuntato il consenso marketing (v136): li aggiunge/aggiorna in
+    clienti.json insieme ai clienti Spotty. Rilegge il file fresco, non tocca mai chi e' blacklisted
+    (disiscritto) e non blocca mai l'import degli ordini (errori solo in log)."""
+    if not consents:
+        return
+    try:
+        url = f'https://api.github.com/repos/{GH_REPO}/contents/{CLIENTI_PATH}'
+        r = requests.get(url, headers=_GH_HEADERS, timeout=30)
+        r.raise_for_status()
+        meta = r.json()
+        raw = meta.get('content', '').replace('\n', '')
+        if raw:
+            db = json.loads(base64.b64decode(raw).decode('utf-8'))
+        else:
+            r2 = requests.get(meta['download_url'], headers=_GH_HEADERS, timeout=60)
+            r2.raise_for_status()
+            db = r2.json()
+        sha = meta['sha']
+        contacts = db.setdefault('contacts', [])
+        by_email = {(c.get('email') or '').strip().lower(): c for c in contacts}
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        changed = 0
+        for o in consents:
+            em = (o.get('customerEmail') or '').strip().lower()
+            if not em:
+                continue
+            mk = o['marketingConsent']
+            proof = {'source': 'shop', 'date': mk.get('date') or datetime.now(timezone.utc).isoformat(),
+                     'textVersion': mk.get('textVersion', ''), 'orderNumber': o.get('orderNumber', '')}
+            c = by_email.get(em)
+            if c is not None:
+                if c.get('blacklisted'):
+                    print(f'  ⚠ consenso shop di {em}: contatto in blacklist/disiscritto, non modificato')
+                    continue
+                c['marketingConsent'] = proof
+                c['updatedAt'] = now_ms
+                changed += 1
+                print(f'  ✓ consenso marketing registrato su contatto esistente: {em}')
+                continue
+            parts = (o.get('customerName') or '').strip().split()
+            first = parts[0].title() if parts else ''
+            last = ' '.join(parts[1:]).title() if len(parts) > 1 else ''
+            contacts.append({
+                'id': 'cli_' + ''.join(random.choices('0123456789abcdef', k=10)),
+                'company': (o.get('customerName') or '').strip().title(), 'firstName': first, 'lastName': last,
+                'nome': first, 'cognome': last, 'email': em, 'country': '', 'shippable': True,
+                'quality': 'valid', 'qualityFlags': [], 'registeredAt': o.get('orderDate') or now_ms,
+                'importedAt': now_ms, 'source': 'shop', 'waveStatus': None, 'emailsSent': [],
+                'blacklisted': False, 'notes': '', 'status': 'new', 'marketingConsent': proof,
+            })
+            changed += 1
+            print(f'  + nuovo contatto marketing da shop: {em}')
+        if changed:
+            body = {'message': f'Consenso marketing da shop — {changed} contatti',
+                    'content': base64.b64encode(json.dumps(db, ensure_ascii=False, indent=2).encode('utf-8')).decode('utf-8'),
+                    'sha': sha}
+            rp = requests.put(url, headers=_GH_HEADERS, json=body, timeout=60)
+            rp.raise_for_status()
+            print(f'✓ clienti.json aggiornato ({changed} consensi shop)')
+    except Exception as e:
+        print(f'⚠ registro consensi marketing fallito (ordini NON toccati): {e}')
+
+
 def detect_language(shipping_address: str) -> str:
     """Lingua email cliente: 'it' se l'indirizzo di spedizione è in Italia, altrimenti 'en'.
     Solo un default — modificabile a mano dal CRM (es. clienti esteri sullo Shop Online)."""
@@ -727,6 +807,7 @@ def main():
     # Dedup e costruzione record
     imported = 0
     patched  = 0
+    marketing_new = []
     now_ms   = int(datetime.now(timezone.utc).timestamp() * 1000)
 
     # Campi che aggiorniamo se mancanti su ordini già presenti
@@ -814,6 +895,9 @@ def main():
             'createdAt':       now_ms,
             'updatedAt':       now_ms,
         }
+        if o.get('marketingConsent'):
+            record['marketingConsent'] = o['marketingConsent']
+            marketing_new.append(record)
         existing.insert(0, record)
         imported += 1
         print(f'  + {o["customerName"]} — {o.get("shipmentCode","?")} — €{o["amount"]}')
@@ -823,6 +907,7 @@ def main():
         db['lastImportedAt'] = now_ms
         save_ordini(db, sha)
         print(f'\n✓ {imported} nuovi ordini, {patched} aggiornati.')
+        register_marketing_clients(marketing_new)
     else:
         print('\nNessun nuovo ordine da importare.')
 
