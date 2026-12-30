@@ -104,10 +104,11 @@ async function _ghBigText(apiUrl,token,d){
 function updGh(s){
   const d=document.getElementById('gh-dot'),l=document.getElementById('gh-lbl');
   if(!d)return;
-  d.className='gh-dot '+s;
+  d.className='gh-dot '+(s==='loading'?'saving':s);
   const cfg=ghs.token&&ghs.owner&&ghs.repo;
   l.textContent={
     idle: cfg?`${ghs.owner}/${ghs.repo}`:'⚠ GitHub non configurato',
+    loading:'Caricamento…',
     pending:'Salvataggio…',
     saving:'Salvataggio…',
     saved:'✓ Salvato',
@@ -115,11 +116,16 @@ function updGh(s){
   }[s]||s;
 }
 
-async function _loadImportatoriOverrides(token,owner,repo,contacts){
+function _fetchOverridesFile(token,owner,repo){
+  return fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${OVERRIDES_PATH}`,
+    {headers:{'Authorization':`token ${token}`,'Accept':'application/vnd.github.v3+json'},cache:'no-store'});
+}
+
+async function _loadImportatoriOverrides(token,owner,repo,contacts,richiesta){
   _overridesLoadOk=false;
   const url=`https://api.github.com/repos/${owner}/${repo}/contents/${OVERRIDES_PATH}`;
   try{
-    const r=await fetch(url,{headers:{'Authorization':`token ${token}`,'Accept':'application/vnd.github.v3+json'},cache:'no-store'});
+    const r=await (richiesta||_fetchOverridesFile(token,owner,repo));
     if(r.status===404){ghSha.overrides=null;_ovLoaded={};_overridesLoadOk=true;return;} // nessun override ancora
     if(!r.ok){ console.warn('_loadImportatoriOverrides: HTTP',r.status); return; }
     const d=await r.json();
@@ -148,14 +154,37 @@ async function _loadImportatoriOverrides(token,owner,repo,contacts){
   }catch(e){ console.warn('_loadImportatoriOverrides:',e); }
 }
 
-async function _loadResearch(token,owner,repo,contacts){
+// Le analisi (23 MB) arrivano DOPO che la pagina è già visibile (v218). Finché non ci sono, per il salvataggio
+// valgono "non cambiate": c.research e lo snapshot sono entrambi vuoti, quindi non possono essere cancellate.
+let _ricercaPronta=false;
+let _numCaricamento=0; // un ricaricamento nel frattempo rende vecchia la risposta in volo
+
+function _fetchRicerca(token,owner,repo){
   const url=`https://api.github.com/repos/${owner}/${repo}/contents/${RESEARCH_PATH}`;
+  return fetch(url,{headers:{'Authorization':`token ${token}`,'Accept':'application/vnd.github.raw+json'},cache:'no-store'})
+    .then(r=>{ if(!r.ok) throw new Error('HTTP '+r.status); return r.json(); });
+}
+
+// Aggiunge le analisi ai contatti senza toccare quelle corrette a mano (negli override o in questa sessione).
+function _applicaRicerca(contacts,ric){
+  for(const c of contacts){
+    const base=ric[c.id]?.research;
+    const snap=_baseSnap[c.id];
+    if(!base||!snap) continue;
+    const toccata=(_ovLoaded[c.id]&&'research' in _ovLoaded[c.id]) || JSON.stringify(c.research||null)!==snap.research;
+    if(!toccata) c.research=base;
+    snap.research=JSON.stringify(base);
+  }
+}
+
+async function _caricaRicerca(richiesta,numero){
   try{
-    const r=await fetch(url,{headers:{'Authorization':`token ${token}`,'Accept':'application/vnd.github.raw+json'},cache:'no-store'});
-    if(!r.ok) throw new Error('HTTP '+r.status);
-    const ric=await r.json();
-    for(const c of contacts){ if(ric[c.id]?.research) c.research=ric[c.id].research; }
-  }catch(e){ console.warn('_loadResearch:',e); toast('⚠ Analisi Ricerca AI non caricate: ricarica la pagina'); }
+    const ric=await richiesta;
+    if(numero!==_numCaricamento) return;
+    _applicaRicerca(db.contacts,ric);
+    _ricercaPronta=true;
+    refreshAll();
+  }catch(e){ console.warn('_caricaRicerca:',e); toast('⚠ Analisi Ricerca AI non caricate: ricarica la pagina'); }
 }
 
 async function pushGH(){
@@ -399,7 +428,15 @@ async function loadFromGH(){
   if(!token||!owner||!repo){updGh('error');return;}
   const path=ghPath();
   const url=`https://api.github.com/repos/${owner}/${repo}/contents/${path}`;
-  updGh('saving');
+  updGh('loading');
+  const numero=++_numCaricamento;
+  // Importatori: i tre file si scaricano insieme invece che uno dopo l'altro
+  let ricercaP=null, overridesP=null;
+  if(!isClienti()){
+    _ricercaPronta=false;
+    ricercaP=_fetchRicerca(token,owner,repo); ricercaP.catch(()=>{});
+    overridesP=_fetchOverridesFile(token,owner,repo); overridesP.catch(()=>{});
+  }
   try{
     const r=await fetch(url,{headers:{'Authorization':`token ${token}`,'Accept':'application/vnd.github.v3+json'},cache:'no-store'});
     if(r.status===404){updGh('saved');refreshAll();_layersLoaded.add(layer);toast('GitHub connesso — database vuoto, pronto per import');return;}
@@ -443,7 +480,6 @@ async function loadFromGH(){
     } else {
       // Importatori: snapshot base → carica override → applica
       _baseSnap={};
-      await _loadResearch(token,owner,repo,contacts);  // prima dello snapshot: non è una modifica
       for(const c of contacts){
         _baseSnap[c.id]={
           status:c.status||'',
@@ -465,10 +501,11 @@ async function loadFromGH(){
       db.contacts=contacts;
       if(parsed.templates&&parsed.templates.length)db.templates=parsed.templates;
       // Carica e applica override (file piccolo, < 50KB)
-      await _loadImportatoriOverrides(token,owner,repo,contacts);
+      await _loadImportatoriOverrides(token,owner,repo,contacts,overridesP);
       _layersLoaded.add(layer);
       refreshAll();updGh('saved');
       toast(`✓ ${contacts.length} importatori caricati`);
+      _caricaRicerca(ricercaP||_fetchRicerca(token,owner,repo),numero);  // senza await: la pagina è già usabile
     }
   }catch(e){
     updGh('error');toast('Errore: '+e.message);console.error('loadFromGH error:',e);refreshAll();

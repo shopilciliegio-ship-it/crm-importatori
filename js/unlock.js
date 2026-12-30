@@ -24,6 +24,7 @@ function _unlockCandidati(raccomandato, stelleSet){
 
 function apriSbloccaEmail(){
   if(isClienti()){ toast('Disponibile solo per Importatori'); return; }
+  if(!_ricercaPronta){ toast('Analisi Ricerca AI ancora in arrivo: riprova tra qualche secondo'); return; }
   showModal(`
     <div class="mt">🔓 Sblocca email BWI</div>
     <div style="font-size:12px;color:var(--text2);margin-bottom:14px">Sblocca l'email del contatto con la priorità di ruolo più alta (buyer &gt; sales &gt; direttore &gt; proprietario) per ogni azienda che matcha i filtri sotto. 1 credito BWI per sblocco.</div>
