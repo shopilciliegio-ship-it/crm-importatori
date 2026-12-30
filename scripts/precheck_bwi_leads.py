@@ -183,6 +183,12 @@ def main():
     base, _ = gh_get(BASE_PATH)
     contacts = base.get('contacts', []) if isinstance(base, dict) else base
     ov, _ = gh_get(OVERRIDES_PATH)
+    # Analisi Ricerca AI (file a parte dal 30/12/2026): vanno applicate PRIMA dello snapshot base
+    ricerche = gh_get('data/contatti-research.json')[0] or {}
+    for c in contacts:
+        if (ricerche.get(c['id']) or {}).get('research'):
+            c['research'] = ricerche[c['id']]['research']
+
     by_id = {c['id']: c for c in contacts}
     for cid, ch in (ov or {}).items():
         if cid in by_id:

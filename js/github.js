@@ -7,6 +7,9 @@ const _layersLoaded = new Set();
 // contatti.json  = read-only base, aggiornato solo da BWI sync (GitHub Actions)
 // contatti-overrides.json = solo modifiche utente (status/notes/log/brevoEvents), < 50 KB
 const OVERRIDES_PATH = 'data/contatti-overrides.json';
+// Dal 30/12/2026 le analisi della Ricerca AI (24 MB su 33) stanno in un file a parte: il CRM lo legge
+// e non lo riscrive mai. Negli override finisce 'research' solo se corretta a mano dal CRM.
+const RESEARCH_PATH = 'data/contatti-research.json';
 let _baseSnap = {}; // {id: {status, notes, log_s, brevoEvents_s}} — snapshot prima degli override
 // true solo se _loadImportatoriOverrides è andato a buon fine in questa sessione (anche se il file non esiste ancora).
 // Se resta false (errore di rete/HTTP/parsing) il push degli override viene bloccato: altrimenti il diff
@@ -143,6 +146,16 @@ async function _loadImportatoriOverrides(token,owner,repo,contacts){
     if(applied) console.log(`Override applicati: ${applied} contatti`);
     _overridesLoadOk=true;
   }catch(e){ console.warn('_loadImportatoriOverrides:',e); }
+}
+
+async function _loadResearch(token,owner,repo,contacts){
+  const url=`https://api.github.com/repos/${owner}/${repo}/contents/${RESEARCH_PATH}`;
+  try{
+    const r=await fetch(url,{headers:{'Authorization':`token ${token}`,'Accept':'application/vnd.github.raw+json'},cache:'no-store'});
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    const ric=await r.json();
+    for(const c of contacts){ if(ric[c.id]?.research) c.research=ric[c.id].research; }
+  }catch(e){ console.warn('_loadResearch:',e); toast('⚠ Analisi Ricerca AI non caricate: ricarica la pagina'); }
 }
 
 async function pushGH(){
@@ -353,7 +366,7 @@ async function _pushImportatoriOverrides(token,owner,repo,_tentativo=0){
       }
     }
     ghSha.overrides=now.sha;
-    const jsonStr=JSON.stringify(daSalvare,null,2);
+    const jsonStr=JSON.stringify(daSalvare);
     const bytes=new TextEncoder().encode(jsonStr);
     const CHUNK=65536; let binary='';
     for(let i=0;i<bytes.length;i+=CHUNK)
@@ -427,6 +440,7 @@ async function loadFromGH(){
     } else {
       // Importatori: snapshot base → carica override → applica
       _baseSnap={};
+      await _loadResearch(token,owner,repo,contacts);  // prima dello snapshot: non è una modifica
       for(const c of contacts){
         _baseSnap[c.id]={
           status:c.status||'',
@@ -434,7 +448,14 @@ async function loadFromGH(){
           log:JSON.stringify(c.log||[]),
           brevoEvents:JSON.stringify(c.brevoEvents||[]),
           research:JSON.stringify(c.research||null),
-          contacts:JSON.stringify(c.contacts||[])
+          contacts:JSON.stringify(c.contacts||[]),
+          // Senza questi, ogni salvataggio li riscriveva per tutti i contatti anche se invariati
+          contactName:c.contactName||'',
+          contactTitle:c.contactTitle||'',
+          contactEmail:c.contactEmail||'',
+          emailBloccate:[...(c.emailBloccate||[])],
+          snoozeUntil:c.snoozeUntil||null,
+          restartAt:c.restartAt||null
         };
       }
       db.contacts=contacts;

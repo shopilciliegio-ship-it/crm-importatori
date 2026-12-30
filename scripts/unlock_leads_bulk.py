@@ -172,9 +172,14 @@ def gh_get(path):
     return json.loads(base64.b64decode(raw).decode('utf-8')), sha
 
 
+def _formato(path):
+    # I file grandi per contatto si salvano senza spazi; gli altri restano leggibili.
+    return {'separators': (',', ':')} if path.startswith('data/contatti-') else {'indent': 2}
+
+
 def gh_put(path, data, sha, message):
     url = f'https://api.github.com/repos/{GH_REPO}/contents/{path}'
-    content = base64.b64encode(json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8')).decode('utf-8')
+    content = base64.b64encode(json.dumps(data, ensure_ascii=False, **_formato(path)).encode('utf-8')).decode('utf-8')
     body = {'message': message, 'content': content}
     if sha:
         body['sha'] = sha
@@ -379,6 +384,12 @@ def main():
 
     base_raw, _ = gh_get(BASE_PATH)
     contacts = base_raw.get('contacts', []) if isinstance(base_raw, dict) else base_raw
+    # Analisi Ricerca AI (file a parte dal 30/12/2026): vanno applicate PRIMA dello snapshot base
+    ricerche = gh_get('data/contatti-research.json')[0] or {}
+    for c in contacts:
+        if (ricerche.get(c['id']) or {}).get('research'):
+            c['research'] = ricerche[c['id']]['research']
+
     overrides, _ov_sha_ignore = gh_get(OVERRIDES_PATH)
     if not isinstance(overrides, dict):
         overrides = {}

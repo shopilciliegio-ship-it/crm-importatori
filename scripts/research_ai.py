@@ -32,7 +32,8 @@ GH_REPO        = os.environ['GH_REPO']
 
 CONFIG_PATH    = 'data/research-config.json'
 CONTACTS_PATH  = 'data/contatti.json'
-OVERRIDES_PATH = 'data/contatti-overrides.json'
+# Solo le analisi {id: {research}}: file a parte dal 30/12/2026, qui non si toccano gli override del CRM.
+OVERRIDES_PATH = 'data/contatti-research.json'
 
 DEFAULT_CONFIG = {'queue': [], 'dailyLimit': 150, 'completedCountries': []}
 
@@ -103,9 +104,14 @@ def gh_get(path):
     return json.loads(content), d['sha']
 
 
+def _formato(path):
+    # I file grandi per contatto si salvano senza spazi; gli altri restano leggibili.
+    return {'separators': (',', ':')} if path.startswith('data/contatti-') else {'indent': 2}
+
+
 def gh_put(path, data, sha, message):
     url     = f'https://api.github.com/repos/{GH_REPO}/contents/{path}'
-    content = base64.b64encode(json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8')).decode('utf-8')
+    content = base64.b64encode(json.dumps(data, ensure_ascii=False, **_formato(path)).encode('utf-8')).decode('utf-8')
     body    = {'message': message, 'content': content}
     if sha:
         body['sha'] = sha
@@ -454,7 +460,9 @@ def main():
 
     overrides, overrides_sha = gh_get(OVERRIDES_PATH)
     if overrides is None:
-        overrides = {}
+        # Mai ripartire da zero: rianalizzerebbe (a pagamento) tutti i contatti già fatti.
+        print(f'⚠ {OVERRIDES_PATH} non trovato — interrompo')
+        return
 
     by_country = {}
     for c in contacts:
