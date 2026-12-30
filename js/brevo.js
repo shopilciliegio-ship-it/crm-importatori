@@ -268,19 +268,40 @@ function _applyBrevoEvents(contact, ev, events){
   return changed;
 }
 
-// Versione silenziosa: gira in background all'avvio, toast solo se trova eventi nuovi
-// Eventi di una mail da Brevo. Se risponde 429 (troppe richieste) aspetta e riprova, invece di saltare il controllo.
-async function _brevoEventi(messageId){
-  const url=`https://api.brevo.com/v3/smtp/statistics/events?messageId=${encodeURIComponent(messageId)}&limit=50`;
-  let r;
-  for(const attesa of [0,2000,6000]){
-    if(attesa) await new Promise(ok=>setTimeout(ok,attesa));
-    r=await fetch(url,{headers:{'api-key':brv.apiKey,'Accept':'application/json'}});
-    if(r.status!==429) break;
-  }
-  return r;
+// Brevo concede 5 richieste al minuto su questo indirizzo: invece di una per mail si scaricano TUTTI gli eventi
+// del periodo (2500 per richiesta) e si abbinano qui, per messageId.
+const _brevoCache={}; // giorni → {quando, promessa}: importatori e ordini usano la stessa risposta
+const _brevoId=id=>String(id||'').replace(/[<>]/g,'').trim();
+
+function _brevoEventiRecenti(giorni){
+  const c=_brevoCache[giorni];
+  if(c&&Date.now()-c.quando<60000) return c.promessa;
+  const promessa=_scaricaEventiBrevo(giorni);
+  _brevoCache[giorni]={quando:Date.now(),promessa};
+  promessa.catch(()=>{ delete _brevoCache[giorni]; });
+  return promessa;
 }
 
+async function _scaricaEventiBrevo(giorni){
+  const perMail=new Map();
+  for(let offset=0;offset<250000;offset+=2500){
+    const url=`https://api.brevo.com/v3/smtp/statistics/events?days=${giorni}&limit=2500&offset=${offset}`;
+    const chiedi=()=>fetch(url,{headers:{'api-key':brv.apiKey,'Accept':'application/json'}});
+    let r=await chiedi();
+    if(r.status===429){ await new Promise(ok=>setTimeout(ok,61000)); r=await chiedi(); }
+    if(!r.ok) throw new Error('Brevo HTTP '+r.status);
+    const eventi=(await r.json()).events||[];
+    for(const e of eventi){
+      const k=_brevoId(e.messageId);
+      if(!perMail.has(k)) perMail.set(k,[]);
+      perMail.get(k).push(e);
+    }
+    if(eventi.length<2500) break;
+  }
+  return perMail;
+}
+
+// Versione silenziosa: gira in background all'avvio, toast solo se trova eventi nuovi
 async function syncBrevoEventsQuiet(){
   if(!brv.apiKey) return;
   const cutoff = Date.now() - 14*86400000; // solo ultime 2 settimane
@@ -293,15 +314,11 @@ async function syncBrevoEventsQuiet(){
     });
   });
   if(!toSync.length) return;
+  let perMail;
+  try{ perMail=await _brevoEventiRecenti(14); }catch(e){ console.warn('Brevo quiet sync:',e); return; }
   let updated=0;
   for(const {contact,evIdx,messageId} of toSync){
-    try{
-      const r=await _brevoEventi(messageId);
-      if(!r.ok) continue;
-      const data=await r.json();
-      if(_applyBrevoEvents(contact, contact.brevoEvents[evIdx], data.events||[])) updated++;
-    }catch(e){ console.warn('Brevo quiet sync:',e); }
-    await new Promise(r=>setTimeout(r,150));
+    if(_applyBrevoEvents(contact, contact.brevoEvents[evIdx], perMail.get(_brevoId(messageId))||[])) updated++;
   }
   if(updated>0){ saveDB(); refreshAll(); toast(`⚠ Sync Brevo: ${updated} nuovi eventi rilevati`); }
 }
@@ -320,22 +337,18 @@ async function syncBrevoEvents(){
   if(!toSync.length){ toast('Nessuna email tracciata — invia prima qualche email'); return; }
 
   toast(`🔄 Sincronizzazione ${toSync.length} email...`);
+  let perMail;
+  try{ perMail=await _brevoEventiRecenti(90); }
+  catch(e){ console.warn('Brevo sync error:',e); toast('⚠ Sync Brevo non riuscito ('+e.message+'): nulla è cambiato'); return; }
   let updated=0;
-
   for(const {contact,evIdx,messageId} of toSync){
-    try{
-      const r = await _brevoEventi(messageId);
-      if(!r.ok) continue;
-      const data = await r.json();
-      if(_applyBrevoEvents(contact, contact.brevoEvents[evIdx], data.events||[])) updated++;
-    }catch(e){ console.warn('Brevo sync error:',e); }
-    await new Promise(r=>setTimeout(r,120));
+    if(_applyBrevoEvents(contact, contact.brevoEvents[evIdx], perMail.get(_brevoId(messageId))||[])) updated++;
   }
 
   saveDB();
   refreshAll();
   toast(updated>0
     ?`✓ Sync Brevo: ${updated} email aggiornate su ${toSync.length}`
-    :`📊 Sync OK — ${toSync.length} verificate, nessun nuovo evento`
+    :`📊 Sync OK — ${toSync.length} email, nessun nuovo evento negli ultimi 90 giorni`
   );
 }

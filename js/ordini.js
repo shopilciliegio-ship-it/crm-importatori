@@ -306,13 +306,11 @@ async function syncOrdiniBrevoEventsQuiet(){
   });
   if(!toSync.length) return;
   let newBounces=0;
+  let perMail;
+  try{ perMail=await _brevoEventiRecenti(14); }catch(e){ console.warn('Brevo ordini sync:',e); return; }
   for(const {order,evIdx,messageId} of toSync){
-    try{
-      const r=await _brevoEventi(messageId);
-      if(!r.ok) continue;
-      const data=await r.json();
       const ev=order.emailsSent[evIdx];
-      (data.events||[]).forEach(e=>{
+      (perMail.get(_brevoId(messageId))||[]).forEach(e=>{
         const type=(e.event||'').toLowerCase();
         if(!ev.delivered&&(type==='delivered'||type==='requests')){ev.delivered=true;ev.deliveredAt=e.date;}
         if(!ev.bounced&&(type==='hardbounces'||type==='softbounces'||type==='bounced')){
@@ -323,8 +321,6 @@ async function syncOrdiniBrevoEventsQuiet(){
           newBounces++;
         }
       });
-    }catch(e){ console.warn('Brevo ordini sync:',e); }
-    await new Promise(r=>setTimeout(r,150));
   }
   if(newBounces>0){ saveOrdineDB(); renderOrdini(); toast(`⚠ ${newBounces} bounce email ordini — controlla i destinatari`); }
 }
