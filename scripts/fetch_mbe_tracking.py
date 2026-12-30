@@ -56,7 +56,7 @@ def _find_token_in_storage(page) -> dict | None:
 
 
 def _debug_page(page, label: str) -> None:
-    page.screenshot(path=f'{_SCREENSHOT_DIR}/mbe_{label}.png')
+    page.wait_for_timeout(1_500)  # niente screenshot: non serve e a volte fallisce
     print(f'  [{label}] URL: {page.url}')
     # Stampa tutti gli <input> visibili per identificare i selettori
     inputs = page.evaluate("""() => {
