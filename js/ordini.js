@@ -308,10 +308,7 @@ async function syncOrdiniBrevoEventsQuiet(){
   let newBounces=0;
   for(const {order,evIdx,messageId} of toSync){
     try{
-      const r=await fetch(
-        `https://api.brevo.com/v3/smtp/statistics/events?messageId=${encodeURIComponent(messageId)}&limit=50`,
-        {headers:{'api-key':brv.apiKey,'Accept':'application/json'}}
-      );
+      const r=await _brevoEventi(messageId);
       if(!r.ok) continue;
       const data=await r.json();
       const ev=order.emailsSent[evIdx];

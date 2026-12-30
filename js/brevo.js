@@ -269,6 +269,18 @@ function _applyBrevoEvents(contact, ev, events){
 }
 
 // Versione silenziosa: gira in background all'avvio, toast solo se trova eventi nuovi
+// Eventi di una mail da Brevo. Se risponde 429 (troppe richieste) aspetta e riprova, invece di saltare il controllo.
+async function _brevoEventi(messageId){
+  const url=`https://api.brevo.com/v3/smtp/statistics/events?messageId=${encodeURIComponent(messageId)}&limit=50`;
+  let r;
+  for(const attesa of [0,2000,6000]){
+    if(attesa) await new Promise(ok=>setTimeout(ok,attesa));
+    r=await fetch(url,{headers:{'api-key':brv.apiKey,'Accept':'application/json'}});
+    if(r.status!==429) break;
+  }
+  return r;
+}
+
 async function syncBrevoEventsQuiet(){
   if(!brv.apiKey) return;
   const cutoff = Date.now() - 14*86400000; // solo ultime 2 settimane
@@ -284,10 +296,7 @@ async function syncBrevoEventsQuiet(){
   let updated=0;
   for(const {contact,evIdx,messageId} of toSync){
     try{
-      const r=await fetch(
-        `https://api.brevo.com/v3/smtp/statistics/events?messageId=${encodeURIComponent(messageId)}&limit=50`,
-        {headers:{'api-key':brv.apiKey,'Accept':'application/json'}}
-      );
+      const r=await _brevoEventi(messageId);
       if(!r.ok) continue;
       const data=await r.json();
       if(_applyBrevoEvents(contact, contact.brevoEvents[evIdx], data.events||[])) updated++;
@@ -315,10 +324,7 @@ async function syncBrevoEvents(){
 
   for(const {contact,evIdx,messageId} of toSync){
     try{
-      const r = await fetch(
-        `https://api.brevo.com/v3/smtp/statistics/events?messageId=${encodeURIComponent(messageId)}&limit=50`,
-        {headers:{'api-key':brv.apiKey,'Accept':'application/json'}}
-      );
+      const r = await _brevoEventi(messageId);
       if(!r.ok) continue;
       const data = await r.json();
       if(_applyBrevoEvents(contact, contact.brevoEvents[evIdx], data.events||[])) updated++;
