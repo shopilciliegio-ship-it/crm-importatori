@@ -106,6 +106,13 @@ def get_token() -> str:
                 text: el.textContent.trim().substring(0, 50)
             }))""")
             print(f'  clickable elements: {elements}')
+            # Struttura del modulo di scelta (solo tag e attributi, nessun valore)
+            print('  modulo scelta: ' + str(page.evaluate("""() => {
+                const el = document.querySelector('[name="secondFactorChoiceGoogle"]');
+                const box = el.closest('form') || el.parentElement;
+                return Array.from(box.querySelectorAll('*')).slice(0, 40).map(n => [n.tagName, n.id, n.getAttribute('name'),
+                    n.getAttribute('type'), n.className, n.getAttribute('onclick'), n.children.length ? '' : n.textContent.trim().slice(0, 40)].filter(Boolean).join(' '));
+            }""")))
 
             # Clicca via JS — gestisce sia <button name=...> che <input type=hidden name=...>
             clicked = page.evaluate("""() => {

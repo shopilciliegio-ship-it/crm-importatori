@@ -90,7 +90,7 @@ def prova_b(orders):
         rep('Login: OK')
         per_ep = _fetch_tagged(m, token)
     except Exception as e:
-        log(f'B: FALLITA ({type(e).__name__})')
+        log(f'B: FALLITA ({type(e).__name__}) ' + re.sub(r'\S+@\S+', '<mail>', str(e))[:300].replace('\n', ' '))
         rep(f'FALLITA: {type(e).__name__}: {str(e)[:400]}')
         return
 
