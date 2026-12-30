@@ -72,7 +72,7 @@ def get_token() -> str:
     import pyotp
     from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
 
-    MBE_TOTP_SECRET = os.environ.get('MBE_TOTP_SECRET', '')
+    MBE_TOTP_SECRET = ''.join(os.environ.get('MBE_TOTP_SECRET', '').split()).replace('-', '')  # MBE la mostra a gruppi
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
@@ -141,6 +141,8 @@ def get_token() -> str:
                 raise RuntimeError(
                     'MBE richiede 2FA TOTP ma MBE_TOTP_SECRET non è impostato nei GitHub Secrets.'
                 )
+            estranei = sum(c not in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567=' for c in MBE_TOTP_SECRET.upper())
+            print(f'  Chiave OTP: {len(MBE_TOTP_SECRET)} caratteri, {estranei} non validi')  # mai la chiave
             code = pyotp.TOTP(MBE_TOTP_SECRET).now()
             for i, inp in enumerate(digit_inputs[:6]):
                 inp.fill(code[i])
