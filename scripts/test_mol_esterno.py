@@ -256,7 +256,17 @@ def main():
         except Exception:
             log(f'{fn.__name__}: eccezione {sys.exc_info()[0].__name__}')
             REPORT.append(traceback.format_exc()[-800:])
-    invia_mail()
+    salva_nel_repo_privato()
+
+
+def salva_nel_repo_privato():
+    url = f"https://api.github.com/repos/{os.environ['GH_REPO']}/contents/data/prova_mol.txt"
+    h = {'Authorization': f"token {os.environ['GH_TOKEN']}", 'Accept': 'application/vnd.github+json'}
+    old = requests.get(url, headers=h, timeout=30)
+    body = {'message': 'Prova MOL: dettaglio', 'content': base64.b64encode('\n'.join(REPORT).encode()).decode()}
+    if old.ok:
+        body['sha'] = old.json()['sha']
+    log(f'dettaglio salvato nel repo privato: HTTP {requests.put(url, headers=h, json=body, timeout=30).status_code}')
 
 
 if __name__ == '__main__':
