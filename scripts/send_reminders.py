@@ -312,6 +312,8 @@ def should_send(order: dict, reminder_type: str, now_ms: int) -> tuple[bool, str
         return True, ''
 
     if reminder_type in ('day10', 'day20'):
+        if order.get('trackingAddedAt') and status == 'preparazione':
+            return False, 'numero appena arrivato, UPS non ha ancora confermato lo stato'
         if status in STATI_TERMINALI or status in ('in_consegna', 'dogana', 'consegna_fallita'):
             return False, f'stato avanzato ({status}) — skip reminder temporizzato'
         if not shipping_date:
@@ -336,6 +338,10 @@ def should_send(order: dict, reminder_type: str, now_ms: int) -> tuple[bool, str
     if reminder_type == 'consegnato':
         if status != 'consegnato':
             return False, f'status attuale è {status}'
+        # Già consegnato quando è arrivato il numero di tracking: la mail sarebbe fuori tempo
+        added = order.get('trackingAddedAt')
+        if added and (order.get('deliveredAt') or 0) < added:
+            return False, 'consegnato prima di avere il numero — niente mail'
         # Non inviare per spedizioni antecedenti al 13/05/2026
         ship_ms = to_ms(order.get('shippingDate') or order.get('orderDate'))
         cutoff  = 1747094400000  # 2026-05-13 00:00 UTC in ms

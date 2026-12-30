@@ -98,6 +98,21 @@ jobs:
           GH_REPO:  ${{ github.repository_owner }}/crm-importatori-dati
         run: python scripts/fetch_spedire_tracking.py
 
+      # Numeri UPS che Fieramente non ha: li legge da MBE Online (login solo se ci sono ordini senza numero)
+      - name: Numeri UPS da MBE Online
+        timeout-minutes: 10
+        continue-on-error: true
+        env:
+          MBE_EMAIL:       ${{ secrets.MBE_EMAIL }}
+          MBE_PASSWORD:    ${{ secrets.MBE_PASSWORD }}
+          MBE_TOTP_SECRET: ${{ secrets.MBE_TOTP_SECRET }}
+          GH_TOKEN:        ${{ secrets.DATA_REPO_TOKEN }}
+          GH_REPO:         ${{ github.repository_owner }}/crm-importatori-dati
+        run: |
+          pip install pyotp playwright
+          playwright install --with-deps chromium
+          python scripts/fetch_mol_tracking.py
+
       - name: Fetch tracking 17Track (UPS)
         timeout-minutes: 10
         continue-on-error: true
@@ -117,19 +132,6 @@ jobs:
           GH_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
           GH_REPO:  ${{ github.repository_owner }}/crm-importatori-dati
         run: python scripts/fetch_mbe_public_tracking.py
-
-      # ── MBE tracking via login — DORMIENTE (API interna stantia per vino) ───
-      # Riattivare rimuovendo "if: false"
-      - name: Fetch tracking MBE
-        if: false
-        env:
-          MBE_EMAIL:       ${{ secrets.MBE_EMAIL }}
-          MBE_PASSWORD:    ${{ secrets.MBE_PASSWORD }}
-          MBE_TOTP_SECRET: ${{ secrets.MBE_TOTP_SECRET }}
-          GH_TOKEN:        ${{ secrets.DATA_REPO_TOKEN }}
-          GH_REPO:         ${{ github.repository_owner }}/crm-importatori-dati
-        run: python scripts/fetch_mbe_tracking.py
-      # ────────────────────────────────────────────────────────────────────────
 
       - name: Invia reminder email temporizzati
         timeout-minutes: 10
@@ -161,11 +163,3 @@ jobs:
           GH_TOKEN:      ${{ secrets.DATA_REPO_TOKEN }}
           GH_REPO:       ${{ github.repository_owner }}/crm-importatori-dati
         run: python scripts/send_importatori_followup.py --piano
-
-      - name: Salva screenshot debug MBE
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: mbe-debug-screenshots
-          path: /tmp/mbe_*.png
-          if-no-files-found: ignore

@@ -381,6 +381,13 @@ def main():
                 })
                 order['status']    = new_status
                 order['updatedAt'] = now_ms
+                if new_status == 'consegnato':  # data vera di consegna secondo UPS
+                    ev = info.get('latest_event') or {}
+                    try:
+                        quando = datetime.fromisoformat((ev.get('time_utc') or ev.get('time_iso') or '').replace('Z', '+00:00'))
+                        order['deliveredAt'] = int(quando.timestamp() * 1000)
+                    except ValueError:
+                        pass
                 print(f'  {name} ({num}): {cur_status} → {new_status} ✓')
                 changed += 1
             else:
