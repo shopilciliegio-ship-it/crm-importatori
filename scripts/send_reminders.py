@@ -312,8 +312,8 @@ def should_send(order: dict, reminder_type: str, now_ms: int) -> tuple[bool, str
         return True, ''
 
     if reminder_type in ('day10', 'day20'):
-        if order.get('trackingAddedAt') and status == 'preparazione':
-            return False, 'numero appena arrivato, UPS non ha ancora confermato lo stato'
+        if order.get('trackingAddedAt') and status in ('preparazione', 'spedito'):
+            return False, 'numero preso da MBE e UPS non ha ancora il pacco in viaggio'
         if status in STATI_TERMINALI or status in ('in_consegna', 'dogana', 'consegna_fallita'):
             return False, f'stato avanzato ({status}) — skip reminder temporizzato'
         if not shipping_date:
