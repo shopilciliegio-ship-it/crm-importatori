@@ -199,6 +199,12 @@ def load_contacts_with_overrides() -> tuple[list, dict, bool, int]:
         if cid in by_id:
             by_id[cid].update(changes)
 
+    # Risposta arrivata e non ancora rivista nel CRM: intanto niente follow-up a quel contatto.
+    inbox = gh_get('data/inbox-risposte.json')[0] or {}
+    for item in inbox.get('pending') or []:
+        if item.get('contactId') in by_id and item.get('suggestedStatus') != 'blacklisted':
+            by_id[item['contactId']]['_rispostaInAttesa'] = True
+
     return contacts, base_snap, overrides_ok, overrides_loaded_count
 
 
@@ -608,7 +614,7 @@ def get_ev_status(ev: dict) -> str:
 
 def should_send_followup(c: dict, templates: list, now_ms: int) -> tuple[str | None, dict | None, int]:
     """Returns (step_label, template, next_step_number) or (None, None, 0)."""
-    if c.get('status') in TERMINAL_STATUSES:
+    if c.get('status') in TERMINAL_STATUSES or c.get('_rispostaInAttesa'):
         return None, None, 0
 
     # Standby (fuori sede rilevato in js/risposte.js, campo impostato dal CRM): niente follow-up
@@ -683,7 +689,7 @@ ROME = ZoneInfo('Europe/Rome')
 def followup_window(c: dict) -> dict | None:
     """Finestra del PROSSIMO follow-up di un contatto: stesse regole di should_send_followup(),
     ma in forma di date (così si può proiettare nel futuro). Ritorna None se non ne ha uno atteso."""
-    if c.get('status') in TERMINAL_STATUSES:
+    if c.get('status') in TERMINAL_STATUSES or c.get('_rispostaInAttesa'):
         return None
     evs = seq_events(c)
     if not evs:

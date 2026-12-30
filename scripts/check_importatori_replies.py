@@ -4,25 +4,12 @@ Eseguito ogni giorno da .github/workflows/check_importatori_replies.yml (gira co
 schedule GitHub: a differenza dei post social qui il timing non è critico, un check "qualche
 ora dopo" va benissimo, quindi niente timer Cloudflare per questo job).
 
-Logica (riscritta il 22/9/2026 — v1 filtrava per indirizzo esatto e scartava in silenzio tutto
-il resto: perdeva le risposte arrivate da un indirizzo diverso da quello a cui avevamo scritto,
-persona diversa in azienda o casella generica che risponde al posto della persona contattata):
-  - Legge data/inbox-risposte.json (lastUid processato, pending in attesa di revisione, risolte
-    passate).
-  - Si collega in sola lettura (readonly) alla casella luca@sienawine.it via IMAP e scarica TUTTE
-    le email arrivate dal 18/9/2026 (inizio campagna) in poi, non ancora viste (UID > lastUid).
-  - Per OGNI email (non solo quelle che matchano un indirizzo noto): prova ad agganciarla a un
-    contatto importatore in due modi, in ordine di affidabilità — (1) header di threading
-    (In-Reply-To/References contro i Message-ID delle nostre email inviate: sopravvive a risposte
-    da un indirizzo diverso da quello a cui abbiamo scritto), (2) indirizzo del mittente contro
-    brevoEvents[].toEmail. Se nessuno dei due matcha, l'email resta comunque in coda — segnata
-    "non collegata a un contatto" — invece di sparire senza che nessuno la veda.
-  - OGNI email (collegata o no, bounce tecnico a parte) viene letta e riassunta da Claude: chi
-    scrive, se è una risposta diretta alla campagna, cosa dice (tradotto in italiano se serve),
-    categoria proposta. Niente più scorciatoie che saltano la lettura vera.
-  - Aggiunge tutto a "pending" (il CRM lo mostra a Luca una alla volta in un popup di revisione —
-    vedi js/risposte.js). NON tocca mai lo status dei contatti: quello lo fa solo il CRM quando
-    Luca conferma/corregge, riusando setManualStatus() già esistente.
+Logica (30/12/2026):
+  - Sposta dall'INBOX alla cartella SWI le mail di chi abbiamo contattato (thread o indirizzo di un invio).
+  - Legge SOLO la cartella SWI (dove Luca può trascinare a mano le altre), le fa riassumere a Claude e
+    le mette in "pending" in data/inbox-risposte.json: il CRM le mostra una alla volta (js/risposte.js).
+  - Quelle già riviste nel CRM passano in SWI.Gestite al giro successivo.
+  - Non tocca mai lo status dei contatti: quello lo fa il CRM quando Luca conferma o corregge.
 
 Nessuna dipendenza npm/pip oltre a requests (già in requirements.txt) e la libreria email di
 Python (stdlib).
@@ -32,6 +19,7 @@ import base64
 import email
 import email.header
 import email.utils
+import hashlib
 import imaplib
 import json
 import os
@@ -58,6 +46,13 @@ INBOX_RISPOSTE_PATH  = 'data/inbox-risposte.json'
 # mobile "ultimi 30 giorni" finirebbe per perdere l'inizio campagna col passare delle settimane.
 CAMPAIGN_START = '18-Sep-2026'
 
+# Dal 30/12/2026 si rivede SOLO la cartella SWI. Lo script ci sposta da solo, dall'INBOX, le mail di chi
+# abbiamo contattato (stesso thread o stesso indirizzo di un invio); le altre si trascinano a mano.
+# Quelle già riviste nel CRM passano in SWI.Gestite.
+SWI_FOLDER  = 'INBOX.SWI'
+DONE_FOLDER = 'INBOX.SWI.Gestite'
+OWN_DOMAINS = ('@sienawine.it', '@ilciliegio.com')
+
 MAX_EMAIL_PER_RUN = 150  # margine di sicurezza, non un limite tecnico — vedi timeout-minutes:20 del job.
 
 _GH_HEADERS = {
@@ -65,7 +60,7 @@ _GH_HEADERS = {
     'Accept':        'application/vnd.github.v3+json',
 }
 
-DEFAULT_DATA = {'lastUid': 0, 'pending': [], 'risolte': [], 'pattern': {}}
+DEFAULT_DATA = {'pending': [], 'risolte': [], 'pattern': {}}
 
 # Mittenti tecnici di bounce: nessuna AI necessaria, è sempre e solo un indirizzo non recapitabile.
 BOUNCE_SENDER_RE = re.compile(r'(mailer-daemon|postmaster|mail delivery subsystem|mail delivery system)', re.I)
@@ -317,6 +312,70 @@ def rebuild_pattern(risolte):
     return {s: list(v)[0] for s, v in by_sender.items() if len(v) == 1}
 
 
+def header_msgid(msg):
+    """Identificativo stabile di una mail anche quando cambia cartella (l'UID cambia)."""
+    mid = (msg.get('Message-ID') or '').strip()
+    return mid or f"{msg.get('Date')}|{msg.get('From')}|{msg.get('Subject')}"
+
+
+def folder_headers(mail, folder, criteria='ALL', readonly=True):
+    """[(uid, intestazioni)] di una cartella, senza segnare nulla come letto."""
+    typ, _ = mail.select(folder, readonly=readonly)
+    if typ != 'OK':
+        raise RuntimeError(f'Cartella {folder} non trovata')
+    _, res = mail.uid('search', None, criteria)
+    uids = (res[0] or b'').split()
+    out = []
+    for i in range(0, len(uids), 100):
+        _, data = mail.uid('fetch', b','.join(uids[i:i + 100]).decode(),
+                           '(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID FROM SUBJECT DATE IN-REPLY-TO REFERENCES)])')
+        for part in data:
+            if isinstance(part, tuple):
+                uid = re.search(rb'UID (\d+)', part[0]).group(1).decode()
+                out.append((uid, email.message_from_bytes(part[1])))
+    return out
+
+
+def move(mail, uids, dest):
+    """Sposta dalla cartella selezionata (in scrittura)."""
+    if uids:
+        typ, res = mail.uid('MOVE', ','.join(uids), dest)
+        if typ != 'OK':
+            raise RuntimeError(f'Spostamento in {dest} fallito: {res}')
+
+
+def auto_move(mail, overrides):
+    """INBOX → SWI per le mail di chi abbiamo davvero contattato."""
+    sent_to, sent_ids = set(), set()
+    for ov in overrides.values():
+        for ev in ov.get('brevoEvents') or []:
+            sent_to.add((ev.get('toEmail') or '').strip().lower())
+            sent_ids.add((ev.get('messageId') or '').strip())
+    sent_to.discard(''), sent_ids.discard('')
+    uids = []
+    for uid, h in folder_headers(mail, 'INBOX', f'(SINCE {CAMPAIGN_START})', readonly=False):
+        addr = extract_addr(h.get('From'))
+        if addr.endswith(OWN_DOMAINS):
+            continue
+        refs = extract_msgids(h.get('In-Reply-To')) + extract_msgids(h.get('References'))
+        if addr in sent_to or any(r in sent_ids for r in refs):
+            uids.append(uid)
+    move(mail, uids, SWI_FOLDER)
+    print(f'📥 {len(uids)} email spostate da INBOX a {SWI_FOLDER}.')
+
+
+def archive_reviewed(mail, risolte):
+    """SWI → SWI.Gestite per quelle già riviste nel CRM. Ritorna le intestazioni rimaste in SWI."""
+    done = {r.get('msgId') for r in risolte if r.get('msgId')}
+    mail.create(DONE_FOLDER)  # se esiste già il server risponde NO: va bene così
+    mail.subscribe(DONE_FOLDER)
+    swi = folder_headers(mail, SWI_FOLDER, readonly=False)
+    old = [uid for uid, h in swi if header_msgid(h) in done]
+    move(mail, old, DONE_FOLDER)
+    print(f'🗂 {len(old)} email già riviste spostate in {DONE_FOLDER}.')
+    return [(uid, h) for uid, h in swi if uid not in set(old)]
+
+
 def main():
     data, sha = gh_get(INBOX_RISPOSTE_PATH)
     if data is None:
@@ -333,33 +392,28 @@ def main():
     print(f'📡 Mi collego a {IMAP_HOST}:{IMAP_PORT} come {IMAP_USER}...')
     mail = imaplib.IMAP4_SSL(IMAP_HOST, IMAP_PORT)
     mail.login(IMAP_USER, IMAP_PASSWORD)
-    mail.select('INBOX', readonly=True)
-
-    last_uid = int(data.get('lastUid') or 0)
-    typ, res = mail.uid('search', None, f'(SINCE {CAMPAIGN_START}) UID {last_uid + 1}:*')
-    uids = [int(u) for u in (res[0] or b'').split()]
-    uids = [u for u in uids if u > last_uid]  # '*' può ripetere l'ultimo UID esistente se non ce ne sono di nuovi
-    print(f'📬 {len(uids)} email nuove da UID {last_uid + 1} in poi (dal {CAMPAIGN_START}).')
+    auto_move(mail, overrides)
+    swi = archive_reviewed(mail, data['risolte'])
+    in_coda = {p.get('msgId') for p in data['pending']}
+    uids = [uid for uid, h in swi if header_msgid(h) not in in_coda]
+    print(f'📬 {len(uids)} email nuove da leggere in {SWI_FOLDER}.')
 
     if len(uids) > MAX_EMAIL_PER_RUN:
         print(f'⚠ Troppe email nuove ({len(uids)}) — elaboro solo le prime {MAX_EMAIL_PER_RUN}, il resto al prossimo run.')
         uids = uids[:MAX_EMAIL_PER_RUN]
 
-    max_uid_seen = last_uid
+    mail.select(SWI_FOLDER, readonly=True)
     nuove_pending = 0
     non_collegate = 0
 
     for uid in uids:
-        max_uid_seen = max(max_uid_seen, uid)
-        typ, msg_data = mail.uid('fetch', str(uid), '(RFC822)')
+        typ, msg_data = mail.uid('fetch', uid, '(BODY.PEEK[])')
         if typ != 'OK' or not msg_data or not msg_data[0]:
             continue
         raw = msg_data[0][1]
         msg = email.message_from_bytes(raw)
 
-        # Già in pending per questo stesso UID? (rilancio manuale ravvicinato) — non duplicare.
-        if any(p.get('uid') == uid for p in data['pending']):
-            continue
+        msg_id = header_msgid(msg)
 
         from_addr = extract_addr(msg.get('From'))
         from_name = extract_display_name(msg.get('From'))
@@ -422,8 +476,8 @@ def main():
                 riassunto = body[:200]
 
         data['pending'].append({
-            'id': f'ir_{uid}',
-            'uid': uid,
+            'id': 'ir_' + hashlib.sha1(msg_id.encode('utf-8', 'replace')).hexdigest()[:16],
+            'msgId': msg_id,
             'contactId': contact_id,
             'nonCollegato': not collegato,
             'company': company,
@@ -444,11 +498,10 @@ def main():
 
     mail.logout()
 
-    data['lastUid'] = max_uid_seen
     data['pattern'] = rebuild_pattern(data['risolte'])
 
     sha = gh_put(INBOX_RISPOSTE_PATH, data, sha, f'Controllo risposte importatori — {nuove_pending} nuove, {non_collegate} non collegate ({datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")} UTC)')
-    print(f'\n✅ Fatto. {nuove_pending} nuove email in coda ({non_collegate} non collegate a un contatto), {len(data["pending"])} totali in attesa. lastUid={max_uid_seen}.')
+    print(f'\n✅ Fatto. {nuove_pending} nuove email in coda ({non_collegate} non collegate a un contatto), {len(data["pending"])} totali in attesa.')
 
 
 if __name__ == '__main__':

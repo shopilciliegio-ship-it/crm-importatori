@@ -169,8 +169,7 @@ async function pushGH(){
   }
   // Importatori: salva solo le differenze utente in contatti-overrides.json (< 50KB invece di 29MB)
   if(!isClienti()){
-    await _pushImportatoriOverrides(token,owner,repo);
-    return;
+    return await _pushImportatoriOverrides(token,owner,repo);
   }
   // Clienti / altri layer: salva file completo
   const path=ghPath();
@@ -304,6 +303,7 @@ function _computeLocalOverrides(){
     // confronto risultava SEMPRE diverso — scriveva "emailBloccate: []" su ogni contatto ad ogni
     // salvataggio qualsiasi, anche senza che nessuno avesse mai bloccato una casella (bug 22/9/2026).
     if(JSON.stringify(c.emailBloccate||[])!==JSON.stringify(snap.emailBloccate||[])) diff.emailBloccate=c.emailBloccate||[];
+    if((c.phone||'')!==(snap.phone||''))                     diff.phone=c.phone||'';
     if(Object.keys(diff).length) newOv[c.id]=diff;
   }
   return newOv;
@@ -329,14 +329,14 @@ async function _pushImportatoriOverrides(token,owner,repo,_tentativo=0){
   // Guard: non salvare se il base non è stato caricato (evita di azzerare overrides)
   if(Object.keys(_baseSnap).length===0){
     console.warn('_pushImportatoriOverrides: skip — _baseSnap vuoto, contatti non ancora caricati');
-    updGh('saved'); return;
+    updGh('saved'); return false;
   }
   // Guard: non salvare se il caricamento degli override da GitHub non è andato a buon fine in questa
   // sessione (errore di rete/HTTP/parsing) — altrimenti il diff contro _baseSnap risulterebbe vuoto
   // per tutti i contatti già in override e li azzererebbe su GitHub.
   if(!_overridesLoadOk){
     console.warn('_pushImportatoriOverrides: skip — override non caricati correttamente in questa sessione');
-    updGh('error'); return;
+    updGh('error'); return false;
   }
   updGh('saving');
   const newOv=_computeLocalOverrides();
@@ -346,7 +346,7 @@ async function _pushImportatoriOverrides(token,owner,repo,_tentativo=0){
   const newCount=Object.keys(newOv).length;
   if(!_allowOverridesShrink && _overridesLoadedCount>=10 && newCount<_overridesLoadedCount*0.5){
     console.warn(`_pushImportatoriOverrides: skip — crollo sospetto ${_overridesLoadedCount} → ${newCount} override`);
-    updGh('error'); return;
+    updGh('error'); return false;
   }
   const url=`https://api.github.com/repos/${owner}/${repo}/contents/${OVERRIDES_PATH}`;
   const hd={'Authorization':`token ${token}`,'Content-Type':'application/json','Accept':'application/vnd.github.v3+json'};
@@ -381,14 +381,17 @@ async function _pushImportatoriOverrides(token,owner,repo,_tentativo=0){
       _overridesLoadedCount=Object.keys(daSalvare).length;
       updGh('saved');
       console.log(`overrides salvati: ${Object.keys(daSalvare).length} contatti modificati`);
+      return true;
     } else if((res.status===409||res.status===422)&&_tentativo<3){
       // Il server ha scritto proprio adesso: si rilegge e si riunisce (non si sovrascrive).
-      setTimeout(()=>_pushImportatoriOverrides(token,owner,repo,_tentativo+1),1500);
+      await new Promise(ok=>setTimeout(ok,1500));
+      return await _pushImportatoriOverrides(token,owner,repo,_tentativo+1);
     } else {
       const err=await res.json().catch(()=>({}));
       console.error('pushGH overrides error:',res.status,err.message); updGh('error');
     }
   }catch(e){updGh('error');console.error('_pushImportatoriOverrides:',e);}
+  return false;
 }
 
 async function loadFromGH(){
@@ -455,7 +458,8 @@ async function loadFromGH(){
           contactEmail:c.contactEmail||'',
           emailBloccate:[...(c.emailBloccate||[])],
           snoozeUntil:c.snoozeUntil||null,
-          restartAt:c.restartAt||null
+          restartAt:c.restartAt||null,
+          phone:c.phone||''
         };
       }
       db.contacts=contacts;
