@@ -212,6 +212,9 @@ def main():
         code = (order.get('shipmentCode') or '').strip().upper()
         fier = fier_by_code.get(code) if code else None
 
+        if order.get('manualTracking'):  # tracking gestito a mano (es. rispedizione): Fieramente ha ancora il vecchio
+            continue
+
         if fier and not spedizione_compatibile(fier, order):
             fier = None
 

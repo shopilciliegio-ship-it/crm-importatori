@@ -224,6 +224,8 @@ def has_return_to_sender(order: dict, track_info: dict) -> bool:
     un reso può essere stato rilevato in un run passato e 17Track potrebbe non
     ripetere quell'evento in ogni risposta successiva."""
     for entry in order.get('statusHistory') or []:
+        if (entry.get('date') or 0) < (order.get('reshippedAt') or 0):
+            continue  # reso della spedizione precedente, già rispedita
         note = (entry.get('note') or '').lower()
         if any(kw in note for kw in RETURN_TO_SENDER_KEYWORDS):
             return True
@@ -247,7 +249,9 @@ def main():
 
     candidates = [
         o for o in orders
-        if (o.get('trackingNumber') or '').strip().upper().startswith('1Z')
+        if ((o.get('trackingNumber') or '').strip().upper().startswith('1Z')
+             # FedEx ecc.: quando il numero arriva da MBE o è messo a mano
+             or ((o.get('trackingAddedAt') or o.get('manualTracking')) and (o.get('trackingNumber') or '').strip()))
         and o.get('status') not in TERMINAL_STATUSES
     ]
     print(f'Ordini UPS attivi: {len(candidates)}')
