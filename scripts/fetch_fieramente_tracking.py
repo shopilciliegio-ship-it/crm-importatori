@@ -26,8 +26,8 @@ from datetime import datetime, timezone
 import requests
 
 # ── Config ────────────────────────────────────────────────────────────────────
-FIERAMENTE_USER = os.environ.get('FIERAMENTE_USER', 'ILCILIEGIO')
-FIERAMENTE_PASS = os.environ.get('FIERAMENTE_PASS', 'ILCILIEGIO1')
+FIERAMENTE_USER = os.environ['FIERAMENTE_USER']
+FIERAMENTE_PASS = os.environ['FIERAMENTE_PASS']
 GH_TOKEN        = os.environ['GH_TOKEN']
 GH_REPO         = os.environ['GH_REPO']
 DATA_PATH       = 'data/ordini.json'
@@ -59,6 +59,17 @@ def derive_candidate_code(customer_name: str) -> str | None:
     if not last_clean or not first_initial:
         return None
     return last_clean + first_initial
+
+
+def spedizione_compatibile(shipment: dict, order: dict) -> bool:
+    """Una spedizione partita prima dell'ordine non è la sua (cliente che riordina: senza questo
+    il nuovo ordine prenderebbe tracking e "consegnato" di quello vecchio). 7 giorni di tolleranza."""
+    ordine_ms = order.get('orderDate')
+    spedita = str(shipment.get('ship_date') or '')[:10]
+    if not isinstance(ordine_ms, (int, float)) or not spedita:
+        return True
+    limite = datetime.fromtimestamp(ordine_ms / 1000 - 7 * 86400, timezone.utc).strftime('%Y-%m-%d')
+    return spedita >= limite
 
 
 STATUS_RANK = {s: i for i, s in enumerate([
@@ -124,13 +135,22 @@ def fieramente_login():
 
 
 def fieramente_get_shipments(token):
-    r = requests.get(
-        f'{FIERAMENTE_API}/shipments/{FIERAMENTE_USER}',
-        headers={'Authorization': f'Bearer {token}'},
-        timeout=30,
-    )
-    r.raise_for_status()
-    shipments = r.json()
+    """Tutte le spedizioni: il portale ne dà 20 per pagina (/shipments/{utente}/{pagina}).
+    Le pagine si sovrappongono in parte, quindi si uniscono per id e ci si ferma alla prima senza novità."""
+    tutte = {}
+    for pagina in range(100):  # fino a ~2000 spedizioni
+        r = requests.get(
+            f'{FIERAMENTE_API}/shipments/{FIERAMENTE_USER}/{pagina}',
+            headers={'Authorization': f'Bearer {token}'},
+            timeout=30,
+        )
+        r.raise_for_status()
+        nuove = [s for s in r.json() if s['id'] not in tutte]
+        if not nuove:
+            break
+        tutte.update({s['id']: s for s in nuove})
+    # Dalla più recente, come il portale
+    shipments = sorted(tutte.values(), key=lambda s: str(s.get('ship_date') or ''), reverse=True)
     print(f'✓ {len(shipments)} spedizioni ricevute da Fieramente')
     return shipments
 
@@ -151,10 +171,10 @@ def main():
     if fier_list:
         print(f'  [debug] campi spedizione Fieramente: {sorted(fier_list[0].keys())}')
 
-    fier_by_code = {
-        s['mbe_code'].strip().upper(): s
-        for s in fier_list if s.get('mbe_code')
-    }
+    fier_by_code = {}
+    for s in fier_list:  # dalla più recente: un codice ripetuto non viene coperto da quella vecchia
+        if s.get('mbe_code'):
+            fier_by_code.setdefault(s['mbe_code'].strip().upper(), s)
 
     # Fallback per email: esclude email ambigue (stesso cliente, più ordini attivi)
     from collections import Counter
@@ -192,9 +212,14 @@ def main():
         code = (order.get('shipmentCode') or '').strip().upper()
         fier = fier_by_code.get(code) if code else None
 
+        if fier and not spedizione_compatibile(fier, order):
+            fier = None
+
         if not fier:
             email = (order.get('customerEmail') or '').strip().lower()
             fier  = fier_by_email.get(email) if email else None
+            if fier and not spedizione_compatibile(fier, order):
+                fier = None
             if fier:
                 # Salva il codice per i prossimi run (evita lookup per email)
                 mbe_code = (fier.get('mbe_code') or '').strip()
@@ -207,6 +232,8 @@ def main():
             # casi in cui email diverse tra ordine e Fieramente (refusi tipo
             # Elizabeth/Elisabeth) impediscono il match per email.
             fier = fier_by_derived_name(order.get('customerName', ''))
+            if fier and not spedizione_compatibile(fier, order):
+                fier = None
             if fier:
                 mbe_code = (fier.get('mbe_code') or '').strip()
                 if mbe_code and not order.get('shipmentCode'):

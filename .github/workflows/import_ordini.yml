@@ -76,7 +76,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
           GH_REPO:  ${{ github.repository_owner }}/crm-importatori-dati
-          # FIERAMENTE_USER e FIERAMENTE_PASS opzionali — fallback hardcoded nello script
+          FIERAMENTE_USER: ${{ secrets.FIERAMENTE_USER }}
+          FIERAMENTE_PASS: ${{ secrets.FIERAMENTE_PASS }}
         run: python scripts/fetch_fieramente_tracking.py
 
       - name: Cerca spedizioni SpedirePro
